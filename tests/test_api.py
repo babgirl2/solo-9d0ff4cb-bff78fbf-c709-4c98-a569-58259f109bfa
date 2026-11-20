@@ -48,8 +48,15 @@ def test_initial_plan_is_optimal():
     assert plan["cost"] == 2
     assert plan["mounts"] == 2 and plan["rewinds"] == 0
     assert plan["next_step"] == {
-        "seq": 2, "action": "read", "volume": 1, "file": "A", "position": 2,
+        "seq": 2,
+        "action": "read",
+        "volume": 1,
+        "file": "A",
+        "position": 2,
+        "location": None,
     }
+    assert plan["location_table_version"] == 1
+    assert plan["missing_locations"] == [1, 3]  # 未登记库位 -> 需人工找带
     state = body["state"]
     assert state["current_volume"] is None and state["head"] == 0
     assert state["pending"] == list("ABCDEF")

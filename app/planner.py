@@ -11,10 +11,15 @@
 算法：卷数最多 12，枚举所有非空卷子集（至多 4095 个），
 对每个能覆盖全部待取文件的子集计算代价，取代价最小者。
 平局时依次按：装带更少、用卷更少、子集位掩码更小（保证确定性）。
+
+归架库位：``build_plan`` 接收一份**已生效库位表**的快照（卷号 -> 库位）
+及其版本号；同一份计划的装带步骤全部来自这一份快照。
+查不到库位的卷会在 ``Plan.missing_locations`` 中列出，提示值班员人工找带。
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 MAX_VOLUMES = 12
 
@@ -30,13 +35,18 @@ class Copy:
 
 @dataclass(frozen=True)
 class Step:
-    """计划中的一个动作：mount（装带）/ rewind（回卷）/ read（读带）。"""
+    """计划中的一个动作：mount（装带）/ rewind（回卷）/ read（读带）。
+
+    ``location`` 只对 mount 步骤有意义：按计划生成时那份库位表快照，
+    该卷的归架库位；查不到库位时为 None（见 ``Plan.missing_locations``）。
+    """
 
     seq: int
     action: str
     volume: int | None = None
     file: str | None = None
     position: int | None = None
+    location: str | None = None
 
 
 @dataclass
@@ -46,6 +56,8 @@ class Plan:
     mounts: int
     rewinds: int
     unretrievable: list[str]  # 已无任何可用副本的待取文件
+    location_table_version: int = 1
+    missing_locations: list[int] = field(default_factory=list)  # 计划内找不到归架库位的卷
 
     @property
     def cost(self) -> int:
@@ -120,6 +132,8 @@ def build_plan(
     copies: dict[str, list[Copy]],
     current_volume: int | None,
     head: int,
+    locations: Mapping[int, str | None] | None = None,
+    location_table_version: int = 1,
 ) -> Plan:
     """按当前状态为剩余待取文件生成最优读取计划。
 
@@ -127,11 +141,14 @@ def build_plan(
     copies: 每个文件当前可用（未停用）的副本列表。
     current_volume: 当前已挂载的卷号（未挂载为 None）。
     head: 带头当前所在的卷内序号。
+    locations: 生成计划时所依据的**已生效库位表**快照（卷号 -> 库位），
+        计划内的装带步骤只使用这一份快照；None 表示没有任何库位登记。
+    location_table_version: 上述快照的版本号，原样带回计划便于核对。
     """
     unretrievable = sorted(f for f in pending if not copies.get(f))
     targets = [f for f in pending if copies.get(f)]
     if not targets:
-        return Plan([], [], 0, 0, unretrievable)
+        return Plan([], [], 0, 0, unretrievable, location_table_version)
 
     volumes = sorted({c.volume for f in targets for c in copies[f]})
     mask = _choose_volumes(targets, copies, current_volume, head, volumes)
@@ -153,9 +170,19 @@ def build_plan(
         steps.append(Step(seq=seq, action=action, **kw))
         seq += 1
 
+    location_map = locations or {}
+    missing: list[int] = []
     for volume in ordered:
         items = sorted(by_volume[volume], key=lambda c: (c.position, c.file))
-        if volume == current_volume:
+        location: str | None = None
+        if volume != current_volume:
+            location = location_map.get(volume)
+            if location is None:
+                missing.append(volume)
+            emit("mount", volume=volume, location=location)
+            for c in items:
+                emit("read", volume=volume, file=c.file, position=c.position)
+        else:
             after = [c for c in items if c.position >= head]
             before = [c for c in items if c.position < head]
             for c in after:
@@ -164,11 +191,15 @@ def build_plan(
                 emit("rewind", volume=volume)
                 for c in before:
                     emit("read", volume=volume, file=c.file, position=c.position)
-        else:
-            emit("mount", volume=volume)
-            for c in items:
-                emit("read", volume=volume, file=c.file, position=c.position)
 
     mounts = sum(1 for s in steps if s.action == "mount")
     rewinds = sum(1 for s in steps if s.action == "rewind")
-    return Plan(steps, ordered, mounts, rewinds, unretrievable)
+    return Plan(
+        steps,
+        ordered,
+        mounts,
+        rewinds,
+        unretrievable,
+        location_table_version,
+        sorted(missing),
+    )

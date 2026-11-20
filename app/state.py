@@ -12,6 +12,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass, field
 
+from .archive import archive
 from .planner import Copy, Plan, Step, build_plan
 
 
@@ -76,7 +77,17 @@ class Job:
         return sorted(f for f in self.pending() if not enabled.get(f))
 
     def plan(self) -> Plan:
-        return build_plan(self.pending(), self.enabled_copies(), self.current_volume, self.head)
+        # 每次生成计划都取一份库位表快照：同一份计划内所有装带步骤
+        # 只使用这一版已生效库位表，计划中途的换位不会混进来。
+        locations, version = archive.plan_snapshot()
+        return build_plan(
+            self.pending(),
+            self.enabled_copies(),
+            self.current_volume,
+            self.head,
+            locations=locations,
+            location_table_version=version,
+        )
 
 
 class JobStore:

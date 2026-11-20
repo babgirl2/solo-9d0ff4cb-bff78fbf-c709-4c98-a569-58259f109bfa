@@ -100,3 +100,48 @@ def test_current_volume_free_mount():
     plan = build_plan(["A", "B"], copies, current_volume=2, head=1)
     assert plan.mounts == 0 and plan.rewinds == 0
     assert reads(plan) == [("A", 2, 4), ("B", 2, 7)]
+
+
+def test_mount_steps_carry_locations_from_supplied_table():
+    copies = make_copies(("A", 1, 2), ("B", 3, 6))
+    plan = build_plan(
+        ["A", "B"],
+        copies,
+        current_volume=None,
+        head=0,
+        locations={1: "A-01", 3: "C-07"},
+        location_table_version=42,
+    )
+    mounts = [(s.volume, s.location) for s in plan.steps if s.action == "mount"]
+    assert mounts == [(1, "A-01"), (3, "C-07")]
+    assert plan.location_table_version == 42
+    assert plan.missing_locations == []
+    # 只有装带步骤带库位
+    assert all(
+        s.location is None for s in plan.steps if s.action != "mount"
+    )
+
+
+def test_missing_locations_listed_and_current_volume_exempt():
+    copies = make_copies(("A", 1, 2), ("B", 2, 5))
+    plan = build_plan(
+        ["A", "B"],
+        copies,
+        current_volume=2,  # 当前卷无需装带，不需要库位
+        head=0,
+        locations={},
+        location_table_version=7,
+    )
+    assert [(s.volume, s.location) for s in plan.steps if s.action == "mount"] == [
+        (1, None)
+    ]
+    assert plan.missing_locations == [1]
+    assert plan.location_table_version == 7
+
+
+def test_no_locations_mapping_marks_all_mounts_missing():
+    copies = make_copies(("A", 1, 2))
+    plan = build_plan(["A"], copies, current_volume=None, head=0)
+    assert plan.missing_locations == [1]
+    assert plan.steps[0].location is None
+    assert plan.location_table_version == 1
